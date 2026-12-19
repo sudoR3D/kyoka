@@ -141,7 +141,7 @@ describe("api.check (config planStore)", () => {
       feature: "branding.hide",
     });
     expect(second.allowed).toBe(true);
-    expect(second.reason).toBe("override");
+    expect(second.reason).toBe("force");
   });
 
   test("suspended still allows free-plan features only", async () => {
@@ -383,7 +383,7 @@ describe("tokens + JWKS (O2)", () => {
   });
 });
 
-describe("events + status machine (O2)", () => {
+describe("events + status machine (S1 plan-selection)", () => {
   test("event upgrades to pro/active and check allows branding", async () => {
     const { instance } = await createConfigInstance(true);
 
@@ -477,7 +477,7 @@ describe("events + status machine (O2)", () => {
     expect(check.token).toBeTruthy();
   });
 
-  test("canceling past periodEndsAt denies", async () => {
+  test("canceling past periodEndsAt falls back to default plan", async () => {
     const { db, instance } = await createConfigInstance();
     const created = await ensure(instance, "user_c");
     db.setSubjectBilling("", created.subjectId, {
@@ -491,7 +491,14 @@ describe("events + status machine (O2)", () => {
       feature: "branding.hide",
     });
     expect(denied.allowed).toBe(false);
-    expect(denied.reason).toBe("period_ended");
+    expect(denied.reason).toBe("unknown_feature");
+
+    const freeFeature = await instance.api.check({
+      subject: "user_c",
+      feature: "export.csv",
+    });
+    expect(freeFeature.allowed).toBe(true);
+    expect(freeFeature.reason).toBe("plan:free");
   });
 
   test("canceling before periodEndsAt allows", async () => {
@@ -510,7 +517,7 @@ describe("events + status machine (O2)", () => {
     expect(ok.allowed).toBe(true);
   });
 
-  test("grace past graceEndsAt denies", async () => {
+  test("grace past graceEndsAt falls back to default plan", async () => {
     const { db, instance } = await createConfigInstance();
     const created = await ensure(instance, "user_g");
     db.setSubjectBilling("", created.subjectId, {
@@ -524,10 +531,17 @@ describe("events + status machine (O2)", () => {
       feature: "branding.hide",
     });
     expect(denied.allowed).toBe(false);
-    expect(denied.reason).toBe("grace_ended");
+    expect(denied.reason).toBe("unknown_feature");
+
+    const freeFeature = await instance.api.check({
+      subject: "user_g",
+      feature: "export.csv",
+    });
+    expect(freeFeature.allowed).toBe(true);
+    expect(freeFeature.reason).toBe("plan:free");
   });
 
-  test("past_due denies", async () => {
+  test("past_due falls back to default plan, explicit force still enables", async () => {
     const { db, instance } = await createConfigInstance();
     const created = await ensure(instance, "user_pd");
     db.setSubjectBilling("", created.subjectId, {
@@ -540,6 +554,19 @@ describe("events + status machine (O2)", () => {
       feature: "branding.hide",
     });
     expect(denied.allowed).toBe(false);
-    expect(denied.reason).toBe("status:past_due");
+    expect(denied.reason).toBe("unknown_feature");
+
+    await instance.api.subjects.setOverride({
+      subject: "user_pd",
+      feature: "branding.hide",
+      enabled: true,
+      reason: "support comp",
+    });
+    const forced = await instance.api.check({
+      subject: "user_pd",
+      feature: "branding.hide",
+    });
+    expect(forced.allowed).toBe(true);
+    expect(forced.reason).toBe("force");
   });
 });

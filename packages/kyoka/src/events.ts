@@ -1,12 +1,16 @@
-import { InvalidInputError, SubjectNotFoundError } from "./errors.js";
-import { normalizeTenantId } from "./ids.js";
-import { ensureSubjectRecord, normalizeAliases } from "./subjects.js";
+import { assertActiveFeatureKeys, getCatalogMap } from "./admin.js";
+import { loadPlanFeatures } from "./check.js";
+import { InvalidInputError, PlansNotConfiguredError } from "./errors.js";
+import { createSubjectId, normalizeTenantId } from "./ids.js";
+import { normalizeFeatureInput } from "./rules.js";
+import { normalizeAliases } from "./subjects.js";
 import type {
   AliasRef,
   ApplyBillingEventResult,
   BillingEventInput,
+  DirectRuleOp,
   KyokaOptions,
-  SubjectRecord,
+  SubjectBillingUpdate,
   SubjectStatus,
 } from "./types.js";
 
@@ -41,6 +45,8 @@ function normalizeSource(source: string | undefined): string {
 function validateEventInput(input: BillingEventInput): {
   source: string;
   aliases: AliasRef[];
+  directUpserts: DirectRuleOp[];
+  directDeletes: string[];
 } {
   if (
     typeof input.idempotencyKey !== "string" ||
@@ -49,10 +55,10 @@ function validateEventInput(input: BillingEventInput): {
     throw new InvalidInputError("Kyoka: idempotencyKey is required");
   }
   if (
-    typeof input.status !== "string" ||
-    !SUBJECT_STATUSES.has(input.status)
+    input.status !== undefined &&
+    (typeof input.status !== "string" || !SUBJECT_STATUSES.has(input.status))
   ) {
-    throw new InvalidInputError("Kyoka: status is required");
+    throw new InvalidInputError("Kyoka: invalid status");
   }
   if (
     input.plan !== undefined &&
@@ -76,10 +82,49 @@ function validateEventInput(input: BillingEventInput): {
     );
   }
 
-  return {
-    source: normalizeSource(input.source),
-    aliases,
-  };
+  const directUpserts: DirectRuleOp[] = [];
+  if (input.features !== undefined) {
+    if (
+      typeof input.features !== "object" ||
+      input.features === null ||
+      Array.isArray(input.features)
+    ) {
+      throw new InvalidInputError("Kyoka: features must be an object");
+    }
+    for (const [feature, value] of Object.entries(input.features)) {
+      if (!feature) {
+        throw new InvalidInputError("Kyoka: feature keys must be non-empty");
+      }
+      const rule = normalizeFeatureInput(value);
+      directUpserts.push({ feature, enabled: rule.enabled, limit: rule.limit });
+    }
+  }
+
+  const directDeletes: string[] = [];
+  if (input.unsetFeatures !== undefined) {
+    if (!Array.isArray(input.unsetFeatures)) {
+      throw new InvalidInputError("Kyoka: unsetFeatures must be an array");
+    }
+    for (const feature of input.unsetFeatures) {
+      if (typeof feature !== "string" || !feature) {
+        throw new InvalidInputError(
+          "Kyoka: unsetFeatures entries must be non-empty strings",
+        );
+      }
+      if (!directDeletes.includes(feature)) directDeletes.push(feature);
+    }
+  }
+
+  const overlap = directUpserts
+    .map((op) => op.feature)
+    .filter((feature) => directDeletes.includes(feature));
+  if (overlap.length > 0) {
+    throw new InvalidInputError(
+      `Kyoka: features and unsetFeatures conflict on: ${overlap.join(", ")}`,
+    );
+  }
+
+  return { source: normalizeSource(input.source), aliases, directUpserts, directDeletes };
 }
 
 export async function applyBillingEvent(
@@ -88,7 +133,8 @@ export async function applyBillingEvent(
 ): Promise<ApplyBillingEventResult> {
   const tenantId = normalizeTenantId(options.tenantId);
   const db = options.database;
-  const { source, aliases } = validateEventInput(input);
+  const { source, aliases, directUpserts, directDeletes } =
+    validateEventInput(input);
 
   if (await db.hasProcessedEvent(tenantId, source, input.idempotencyKey)) {
     return {
@@ -99,55 +145,78 @@ export async function applyBillingEvent(
     };
   }
 
-  let subject: SubjectRecord;
-  let created = false;
-
-  if (input.subjectId) {
-    const existing = await db.getSubjectById(tenantId, input.subjectId);
-    if (!existing) {
-      throw new SubjectNotFoundError();
+  // Strict catalog: plan template (when sent) must exist, and every
+  // referenced feature must be seeded and active.
+  const planKeys: string[] = [];
+  if (input.plan !== undefined) {
+    let planFeatures: Awaited<ReturnType<typeof loadPlanFeatures>> = null;
+    try {
+      planFeatures = await loadPlanFeatures(options, tenantId, input.plan);
+    } catch (err) {
+      if (err instanceof PlansNotConfiguredError) {
+        throw new InvalidInputError(`Kyoka: unknown plan "${input.plan}"`);
+      }
+      throw err;
     }
-    if (aliases.length > 0) {
-      await db.linkAliases({
-        tenantId,
-        subjectId: existing.id,
-        aliases,
-      });
+    if (!planFeatures) {
+      throw new InvalidInputError(`Kyoka: unknown plan "${input.plan}"`);
     }
-    subject = existing;
-  } else {
-    const ensured = await ensureSubjectRecord(options, tenantId, {
-      aliases,
-      planSlug: input.plan ?? options.defaultPlan,
-      status: input.status as SubjectStatus,
-    });
-    subject = ensured.subject;
-    created = ensured.created;
+    planKeys.push(...Object.keys(planFeatures));
+  }
+  await assertActiveFeatureKeys(options, tenantId, [
+    ...planKeys,
+    ...directUpserts.map((op) => op.feature),
+  ]);
+  if (directDeletes.length > 0) {
+    const catalog = await getCatalogMap(options, tenantId);
+    for (const feature of directDeletes) {
+      if (!catalog.has(feature)) {
+        throw new InvalidInputError(
+          `Kyoka: unknown feature "${feature}" in unsetFeatures`,
+        );
+      }
+    }
   }
 
-  await db.updateSubjectBilling(tenantId, subject.id, {
-    planSlug: input.plan ?? subject.planSlug,
-    status: input.status,
-    periodEndsAt:
-      input.periodEndsAt === undefined
-        ? undefined
-        : toDate(input.periodEndsAt),
-    graceEndsAt:
-      input.graceEndsAt === undefined ? undefined : toDate(input.graceEndsAt),
-    trialEndsAt:
-      input.trialEndsAt === undefined ? undefined : toDate(input.trialEndsAt),
-  });
+  const billingUpdate: SubjectBillingUpdate = {};
+  if (input.plan !== undefined) billingUpdate.planSlug = input.plan;
+  if (input.status !== undefined) billingUpdate.status = input.status;
+  if (Object.prototype.hasOwnProperty.call(input, "periodEndsAt")) {
+    billingUpdate.periodEndsAt = toDate(input.periodEndsAt);
+  }
+  if (Object.prototype.hasOwnProperty.call(input, "graceEndsAt")) {
+    billingUpdate.graceEndsAt = toDate(input.graceEndsAt);
+  }
+  if (Object.prototype.hasOwnProperty.call(input, "trialEndsAt")) {
+    billingUpdate.trialEndsAt = toDate(input.trialEndsAt);
+  }
 
-  await db.recordProcessedEvent({
+  const result = await db.applyBillingEvent({
     tenantId,
     source,
     idempotencyKey: input.idempotencyKey,
+    subjectId: input.subjectId,
+    aliases,
+    newSubjectId: createSubjectId(),
+    newSubjectPlanSlug: input.plan ?? options.defaultPlan,
+    newSubjectStatus: (input.status ?? "free") as SubjectStatus,
+    billingUpdate,
+    directUpserts,
+    directDeletes,
   });
 
+  if (result.duplicate) {
+    return {
+      applied: false,
+      duplicate: true,
+      subjectId: result.subjectId ?? input.subjectId ?? null,
+      created: false,
+    };
+  }
   return {
     applied: true,
     duplicate: false,
-    subjectId: subject.id,
-    created,
+    subjectId: result.subjectId,
+    created: result.created,
   };
 }

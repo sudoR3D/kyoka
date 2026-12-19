@@ -167,6 +167,33 @@ export function createHandler(options: KyokaOptions, instance: KyokaInstance) {
           return json(await admin.listPlans(options));
         }
 
+        if (req.method === "GET" && adminPath === "/features") {
+          return json(await admin.listFeatures(options));
+        }
+
+        if (req.method === "POST" && adminPath === "/features/seed") {
+          const body = (await req.json()) as unknown;
+          const entries = Array.isArray(body)
+            ? body
+            : ((body as { entries?: unknown }).entries as never);
+          if (!Array.isArray(entries)) {
+            return json({ error: "entries_required" }, 400);
+          }
+          return json(await admin.seedFeatures(options, entries));
+        }
+
+        const featureMatch = adminPath.match(/^\/features\/([^/]+)$/);
+        if (featureMatch) {
+          const key = decodeURIComponent(featureMatch[1]!);
+          if (req.method === "PUT" || req.method === "POST") {
+            const body = (await req.json()) as Record<string, unknown>;
+            return json(await admin.upsertFeature(options, { ...body, key } as never));
+          }
+          if (req.method === "DELETE") {
+            return json(await admin.removeFeature(options, key));
+          }
+        }
+
         const planMatch = adminPath.match(/^\/plans\/([^/]+)$/);
         if (planMatch) {
           const slug = decodeURIComponent(planMatch[1]!);
@@ -225,15 +252,20 @@ export function createHandler(options: KyokaOptions, instance: KyokaInstance) {
             const body = (await req.json()) as {
               enabled?: boolean;
               limit?: number | null;
+              expiresAt?: string | null;
+              reason?: string | null;
             };
-            return json(
-              await admin.setOverride(options, {
-                subject,
-                feature,
-                enabled: body.enabled,
-                limit: body.limit,
-              }),
-            );
+            const input: Parameters<typeof admin.setOverride>[1] = {
+              subject,
+              feature,
+              expiresAt: body.expiresAt,
+              reason: body.reason,
+            };
+            if (body.enabled !== undefined) input.enabled = body.enabled;
+            if (Object.prototype.hasOwnProperty.call(body, "limit")) {
+              input.limit = body.limit;
+            }
+            return json(await admin.setOverride(options, input));
           }
           if (req.method === "DELETE") {
             const cleared = await admin.clearOverride(options, {

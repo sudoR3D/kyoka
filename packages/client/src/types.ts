@@ -69,15 +69,22 @@ export type EnsureSubjectResult = {
 
 // ── Events ──
 
+export type FeatureInput =
+  | boolean
+  | number
+  | { enabled?: boolean; limit?: number | null };
+
 export type PushEventInput = {
   idempotencyKey: string;
   subjectId?: string;
   aliases?: AliasRef[];
   plan?: string;
-  status: SubjectStatus;
+  status?: SubjectStatus;
   periodEndsAt?: string | null;
   graceEndsAt?: string | null;
   trialEndsAt?: string | null;
+  features?: Record<string, FeatureInput>;
+  unsetFeatures?: string[];
 };
 
 export type PushEventResult = {
@@ -90,8 +97,8 @@ export type PushEventResult = {
 // ── Admin: Plans ──
 
 export type FeatureRule = {
-  enabled?: boolean;
-  limit?: number | null;
+  enabled: boolean;
+  limit: number | null;
 };
 
 export type PlanRecord = {
@@ -105,7 +112,30 @@ export type PlanRecord = {
 
 export type UpsertPlanInput = {
   slug: string;
-  features: Record<string, FeatureRule>;
+  features: Record<string, FeatureInput>;
+};
+
+export type FeatureKind = "boolean" | "limit";
+export type FeatureLifecycle = "active" | "deprecated" | "removed";
+
+export type FeatureRecord = {
+  tenantId: string;
+  key: string;
+  group: string | null;
+  kind: FeatureKind;
+  label: string | null;
+  lifecycle: FeatureLifecycle;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type FeatureSeedEntry = {
+  key: string;
+  group?: string | null;
+  kind?: FeatureKind;
+  label?: string | null;
+  lifecycle?: FeatureLifecycle;
+  delete?: boolean;
 };
 
 // ── Admin: Subjects ──
@@ -131,18 +161,37 @@ export type AliasRecord = {
   createdAt: string;
 };
 
-export type OverrideRecord = {
-  id: string;
+export type RuleSource = "direct" | "force";
+
+export type SubjectRuleRecord = {
   tenantId: string;
   subjectId: string;
   feature: string;
-  value: FeatureRule;
+  source: RuleSource;
+  enabled: boolean;
+  limit: number | null;
+  expiresAt: string | null;
+  reason: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** @deprecated Use SubjectRuleRecord. */
+export type OverrideRecord = SubjectRuleRecord;
+
+export type EffectiveFeatureView = {
+  feature: string;
+  enabled: boolean;
+  limit: number | null;
+  source: RuleSource | "plan" | "none";
+  reason: string;
 };
 
 export type SubjectView = {
   subject: SubjectRecord;
   aliases: AliasRecord[];
-  overrides: OverrideRecord[];
+  rules: SubjectRuleRecord[];
+  effective: EffectiveFeatureView[];
 };
 
 export type SetOverrideInput = {
@@ -150,6 +199,8 @@ export type SetOverrideInput = {
   feature: string;
   enabled?: boolean;
   limit?: number | null;
+  expiresAt?: string | null;
+  reason?: string | null;
 };
 
 export type AddAliasInput = {

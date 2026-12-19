@@ -1,107 +1,151 @@
 import { PlansNotConfiguredError, SubjectNotFoundError } from "./errors.js";
 import { normalizeTenantId } from "./ids.js";
+import { effectivePlanSlugFor, resolvePlanFeatures } from "./rules.js";
 import { ensureSubjectRecord, findSubject, isSubjectId } from "./subjects.js";
 import { loadTokenContext, mintToken } from "./token.js";
 import type {
   CheckInput,
   CheckResult,
+  EffectiveFeatureView,
   FeatureRule,
   KyokaOptions,
-  PlansMap,
+  RuleSource,
   SubjectRecord,
-  SubjectStatus,
+  SubjectRuleRecord,
 } from "./types.js";
 
-function resolveFeatureRule(
-  rule: FeatureRule | undefined,
-): { enabled: boolean; limit: number | null } | null {
+export type JudgeSource = RuleSource | "plan" | "none";
+
+export type JudgeDecision = {
+  allowed: boolean;
+  limit: number | null;
+  reason: string;
+  source: JudgeSource;
+};
+
+function activeForce(
+  rule: SubjectRuleRecord | null | undefined,
+  now: Date,
+): SubjectRuleRecord | null {
   if (!rule) return null;
-  const hasLimit = Object.prototype.hasOwnProperty.call(rule, "limit");
-  const enabled =
-    rule.enabled === true || (rule.enabled !== false && hasLimit);
-  if (!enabled && rule.enabled === false) {
-    return { enabled: false, limit: hasLimit ? (rule.limit ?? null) : null };
-  }
-  if (!enabled && !hasLimit) return null;
-  return {
-    enabled: rule.enabled === false ? false : true,
-    limit: hasLimit ? (rule.limit ?? null) : null,
-  };
+  if (rule.expiresAt && now.getTime() >= rule.expiresAt.getTime()) return null;
+  return rule;
 }
 
-async function loadPlans(
+function decideRule(
+  rule: { enabled: boolean; limit: number | null },
+  source: JudgeSource,
+  allowedReason: string,
+  disabledReason: string,
+  used?: number,
+): JudgeDecision {
+  if (!rule.enabled) {
+    return { allowed: false, limit: null, reason: disabledReason, source };
+  }
+  if (rule.limit != null && used != null && used >= rule.limit) {
+    return { allowed: false, limit: rule.limit, reason: "limit_reached", source };
+  }
+  return { allowed: true, limit: rule.limit, reason: allowedReason, source };
+}
+
+/**
+ * Pure judgment: highest present rule wins entirely.
+ * force (active) → direct → plan → deny.
+ */
+export function evaluateRule(args: {
+  force?: SubjectRuleRecord | null;
+  direct?: SubjectRuleRecord | null;
+  planRule?: FeatureRule | null;
+  planSlug: string;
+  used?: number;
+  now?: Date;
+}): JudgeDecision {
+  const now = args.now ?? new Date();
+  const force = activeForce(args.force, now);
+  if (force) {
+    return decideRule(force, "force", "force", "force:disabled", args.used);
+  }
+  if (args.direct) {
+    return decideRule(
+      args.direct,
+      "direct",
+      "direct",
+      "direct:disabled",
+      args.used,
+    );
+  }
+  if (args.planRule) {
+    return decideRule(
+      args.planRule,
+      "plan",
+      `plan:${args.planSlug}`,
+      `plan:${args.planSlug}:disabled`,
+      args.used,
+    );
+  }
+  return { allowed: false, limit: null, reason: "unknown_feature", source: "none" };
+}
+
+/**
+ * Load one plan's normalized features. Returns null when the slug is
+ * unknown (plans exist but slug missing); throws when no plans are
+ * configured at all.
+ */
+export async function loadPlanFeatures(
   options: KyokaOptions,
   tenantId: string,
-): Promise<PlansMap> {
+  slug: string,
+): Promise<Record<string, FeatureRule> | null> {
   if (options.planStore === "config") {
     if (!options.plans || Object.keys(options.plans).length === 0) {
       throw new PlansNotConfiguredError(
         'Kyoka: planStore "config" requires a non-empty plans object',
       );
     }
-    return options.plans;
+    const def = options.plans[slug];
+    return def ? resolvePlanFeatures(def.features) : null;
   }
-
+  const plan = await options.database.getPlan(tenantId, slug);
+  if (plan) return resolvePlanFeatures(plan.features);
   const plans = await options.database.listPlans(tenantId);
   if (plans.length === 0) {
     throw new PlansNotConfiguredError(
       'Kyoka: planStore "database" has no plans — upsert plans via admin API (no auto-seed)',
     );
   }
-  const map: PlansMap = {};
-  for (const plan of plans) {
-    map[plan.slug] = { features: plan.features };
-  }
-  return map;
+  return null;
 }
 
-/**
- * free/suspended → evaluate against defaultPlan (free) features.
- * Other statuses → subject's current plan slug.
- */
-function effectivePlanSlug(
-  subject: SubjectRecord,
-  defaultPlan: string,
-): string {
-  if (subject.status === "free" || subject.status === "suspended") {
-    return defaultPlan;
-  }
-  return subject.planSlug;
-}
-
-/**
- * Whether billing status currently grants plan features (before feature lookup).
- * Returns deny reason if not entitled.
- */
-function statusDenyReason(
-  subject: SubjectRecord,
-  now: Date,
-): string | null {
-  switch (subject.status) {
-    case "past_due":
-      return "status:past_due";
-    case "canceling": {
-      if (subject.periodEndsAt && now.getTime() >= subject.periodEndsAt.getTime()) {
-        return "period_ended";
-      }
-      return null;
-    }
-    case "grace": {
-      if (subject.graceEndsAt && now.getTime() >= subject.graceEndsAt.getTime()) {
-        return "grace_ended";
-      }
-      return null;
-    }
-    case "trial":
-    case "active":
-    case "free":
-    case "suspended":
-      return null;
-    default: {
-      const _exhaustive: never = subject.status;
-      return `status:${_exhaustive}`;
-    }
-  }
+export function computeEffectiveFeatures(args: {
+  subject: SubjectRecord;
+  rules: SubjectRuleRecord[];
+  planFeatures: Record<string, FeatureRule> | null;
+  planSlug: string;
+  catalogKeys?: string[];
+  now?: Date;
+}): EffectiveFeatureView[] {
+  const now = args.now ?? new Date();
+  const keys = new Set<string>([
+    ...Object.keys(args.planFeatures ?? {}),
+    ...args.rules.map((r) => r.feature),
+    ...(args.catalogKeys ?? []),
+  ]);
+  return [...keys].sort().map((feature) => {
+    const decision = evaluateRule({
+      force: args.rules.find((r) => r.feature === feature && r.source === "force"),
+      direct: args.rules.find((r) => r.feature === feature && r.source === "direct"),
+      planRule: args.planFeatures?.[feature] ?? null,
+      planSlug: args.planSlug,
+      now,
+    });
+    return {
+      feature,
+      enabled: decision.allowed,
+      limit: decision.limit,
+      source: decision.source,
+      reason: decision.reason,
+    };
+  });
 }
 
 async function attachToken(
@@ -118,16 +162,34 @@ async function attachToken(
   };
 }
 
-async function evaluateCheck(
+export async function runCheck(
   options: KyokaOptions,
-  tenantId: string,
-  subject: SubjectRecord,
   input: CheckInput,
-  plans: PlansMap,
 ): Promise<CheckResult> {
-  const planSlug = effectivePlanSlug(subject, options.defaultPlan);
-  const plan = plans[planSlug];
+  const tenantId = normalizeTenantId(options.tenantId);
+  let existing = await findSubject(options, tenantId, input.subject);
+
+  if (!existing) {
+    if (input.lazyCreate !== true || isSubjectId(input.subject)) {
+      throw new SubjectNotFoundError();
+    }
+    const ensured = await ensureSubjectRecord(options, tenantId, {
+      aliases: [{ kind: "auth", value: input.subject }],
+      planSlug: options.defaultPlan,
+      status: "free",
+    });
+    existing = ensured.subject;
+  }
+
+  const subject = existing;
   const now = new Date();
+  const rules = await options.database.listSubjectRules(tenantId, subject.id);
+  const force = activeForce(
+    rules.find((r) => r.feature === input.feature && r.source === "force"),
+    now,
+  );
+  const direct =
+    rules.find((r) => r.feature === input.feature && r.source === "direct") ?? null;
 
   const base: Omit<CheckResult, "allowed" | "limit" | "reason"> = {
     feature: input.feature,
@@ -137,96 +199,42 @@ async function evaluateCheck(
     status: subject.status,
     used: input.used,
   };
+  const finish = (d: JudgeDecision) =>
+    attachToken(options, {
+      ...base,
+      allowed: d.allowed,
+      limit: d.limit,
+      reason: d.reason,
+    });
 
-  const finish = (partial: Pick<CheckResult, "allowed" | "limit" | "reason">) =>
-    attachToken(options, { ...base, ...partial });
+  if (force || direct) {
+    return finish(
+      evaluateRule({
+        force,
+        direct,
+        planSlug: subject.planSlug,
+        used: input.used,
+        now,
+      }),
+    );
+  }
 
-  if (!plan) {
+  const effectiveSlug = effectivePlanSlugFor(subject, options.defaultPlan, now);
+  const planFeatures = await loadPlanFeatures(options, tenantId, effectiveSlug);
+  if (!planFeatures) {
     return finish({
       allowed: false,
       limit: null,
-      reason: `unknown_plan:${planSlug}`,
+      reason: `unknown_plan:${effectiveSlug}`,
+      source: "none",
     });
   }
-
-  const statusReason = statusDenyReason(subject, now);
-  // past_due / expired canceling|grace block before feature lookup
-  if (
-    statusReason === "status:past_due" ||
-    statusReason === "period_ended" ||
-    statusReason === "grace_ended"
-  ) {
-    return finish({
-      allowed: false,
-      limit: null,
-      reason: statusReason,
-    });
-  }
-
-  const override = await options.database.getOverride(
-    tenantId,
-    subject.id,
-    input.feature,
+  return finish(
+    evaluateRule({
+      planRule: planFeatures[input.feature] ?? null,
+      planSlug: effectiveSlug,
+      used: input.used,
+      now,
+    }),
   );
-
-  const fromOverride = override ? resolveFeatureRule(override.value) : null;
-  const fromPlan = resolveFeatureRule(plan.features[input.feature]);
-  const rule = fromOverride ?? fromPlan;
-
-  if (!rule) {
-    return finish({
-      allowed: false,
-      limit: null,
-      reason: "unknown_feature",
-    });
-  }
-
-  if (!rule.enabled) {
-    return finish({
-      allowed: false,
-      limit: rule.limit,
-      reason: fromOverride
-        ? "override:disabled"
-        : `plan:${planSlug}:disabled`,
-    });
-  }
-
-  if (rule.limit != null && input.used != null && input.used >= rule.limit) {
-    return finish({
-      allowed: false,
-      limit: rule.limit,
-      reason: "limit_reached",
-    });
-  }
-
-  return finish({
-    allowed: true,
-    limit: rule.limit,
-    reason: fromOverride ? "override" : `plan:${planSlug}`,
-  });
-}
-
-export async function runCheck(
-  options: KyokaOptions,
-  input: CheckInput,
-): Promise<CheckResult> {
-  const tenantId = normalizeTenantId(options.tenantId);
-  const existing = await findSubject(options, tenantId, input.subject);
-
-  if (existing) {
-    const plans = await loadPlans(options, tenantId);
-    return evaluateCheck(options, tenantId, existing, input, plans);
-  }
-
-  if (input.lazyCreate !== true || isSubjectId(input.subject)) {
-    throw new SubjectNotFoundError();
-  }
-
-  const plans = await loadPlans(options, tenantId);
-  const ensured = await ensureSubjectRecord(options, tenantId, {
-    aliases: [{ kind: "auth", value: input.subject }],
-    planSlug: options.defaultPlan,
-    status: "free",
-  });
-  return evaluateCheck(options, tenantId, ensured.subject, input, plans);
 }

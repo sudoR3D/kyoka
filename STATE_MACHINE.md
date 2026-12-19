@@ -37,20 +37,16 @@ stateDiagram-v2
   trial --> free: revoked
 ```
 
-## Entitlement evaluation vs state
+## Entitlement evaluation vs state (S1, supersedes O2 hard gate)
 
-`check` uses:
+Status **selects the effective plan** — it is not a separate hard gate:
 
-1. Subject override (if any) — still respects “suspended/free with no feature” unless override explicitly enables
-2. Plan feature map for current plan slug
-3. Whether status is in an **entitled** set (`trial`, `active`, `canceling`, `grace`) for paid features
+1. Active force rule (admin pipe) — decides entirely, including on non-entitled subjects
+2. Direct rule (billing pipe) — decides entirely
+3. Plan feature map for the **effective plan slug**: subject's `plan_slug` when entitled, else `defaultPlan`
+4. Else deny
 
-Policy detail for MVP implementers:
-
-- `free` / `suspended`: only features on the free plan (or overrides)
-- `canceling`: paid plan features until `periodEndsAt`
-- `grace`: paid plan features until `graceEndsAt`
-- Token `exp` is a snapshot TTL (default 1h), not a replacement for period/grace timestamps
+Entitled = `trial`/`active` always; `canceling` before `periodEndsAt`; `grace` before `graceEndsAt` (null end date = still entitled). Non-entitled (`free`, `suspended`, `past_due`, expired `canceling`/`grace`) evaluate against the default (free) plan — explicit direct/force rules can still enable features beyond it. This supersedes the O2 hard-deny (`period_ended`/`grace_ended`/`status:past_due` total denies). Token `exp` is a snapshot TTL (default 1h), not a replacement for period/grace timestamps.
 
 ## Provider mapping (Stripe plugin intent)
 

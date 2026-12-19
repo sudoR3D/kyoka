@@ -1,12 +1,74 @@
 export type PlanStore = "config" | "database";
 
+/** Stored, normalized rule. `limit: null` means unlimited. */
 export type FeatureRule = {
-  enabled?: boolean;
-  limit?: number | null;
+  enabled: boolean;
+  limit: number | null;
 };
 
+/** Wire form accepted at write boundaries; normalized to FeatureRule. */
+export type FeatureInput =
+  | boolean
+  | number
+  | { enabled?: boolean; limit?: number | null };
+
 export type PlanDefinition = {
-  features: Record<string, FeatureRule>;
+  features: Record<string, FeatureInput>;
+};
+
+export type FeatureKind = "boolean" | "limit";
+
+export type FeatureLifecycle = "active" | "deprecated" | "removed";
+
+export type FeatureRecord = {
+  tenantId: string;
+  key: string;
+  group: string | null;
+  kind: FeatureKind;
+  label: string | null;
+  lifecycle: FeatureLifecycle;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/**
+ * Explicit-partial seed entry. Fields present modify existing rows;
+ * absent entries are untouched. `delete: true` (or lifecycle "removed")
+ * explicitly removes the feature (tombstone + connection cleanup).
+ */
+export type FeatureSeedEntry = {
+  key: string;
+  group?: string | null;
+  kind?: FeatureKind;
+  label?: string | null;
+  lifecycle?: FeatureLifecycle;
+  delete?: boolean;
+};
+
+export type RuleSource = "direct" | "force";
+
+export type SubjectRuleRecord = {
+  tenantId: string;
+  subjectId: string;
+  feature: string;
+  source: RuleSource;
+  enabled: boolean;
+  limit: number | null;
+  expiresAt: Date | null;
+  reason: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** @deprecated Use SubjectRuleRecord (force rules). */
+export type OverrideRecord = SubjectRuleRecord;
+
+export type EffectiveFeatureView = {
+  feature: string;
+  enabled: boolean;
+  limit: number | null;
+  source: RuleSource | "plan" | "none";
+  reason: string;
 };
 
 export type PlansMap = Record<string, PlanDefinition>;
@@ -48,14 +110,6 @@ export type PlanRecord = {
   features: Record<string, FeatureRule>;
   createdAt: Date;
   updatedAt: Date;
-};
-
-export type OverrideRecord = {
-  id: string;
-  tenantId: string;
-  subjectId: string;
-  feature: string;
-  value: FeatureRule;
 };
 
 export type CheckInput = {
@@ -113,11 +167,16 @@ export type BillingEventInput = {
   /** Target an existing subject. Never creates a subject. */
   subjectId?: string;
   aliases?: AliasRef[];
+  /** Partial: only mentioned billing fields change. */
   plan?: string;
-  status: SubjectStatus;
+  status?: SubjectStatus;
   periodEndsAt?: string | Date | null;
   graceEndsAt?: string | Date | null;
   trialEndsAt?: string | Date | null;
+  /** Partial direct rules: mentioned keys upsert (true/number allow, false deny). */
+  features?: Record<string, FeatureInput>;
+  /** Deletes direct rules for these keys only (falls back to plan). */
+  unsetFeatures?: string[];
 };
 
 export type ApplyBillingEventResult = {
@@ -139,6 +198,16 @@ export type KyokaOptions = {
   database: KyokaDatabase;
   planStore: PlanStore;
   plans?: PlansMap;
+  /** Config-mode feature catalog metadata, keyed by feature key. */
+  features?: Record<
+    string,
+    {
+      group?: string | null;
+      kind?: FeatureKind;
+      label?: string | null;
+      lifecycle?: FeatureLifecycle;
+    }
+  >;
   defaultPlan: string;
   /** Embed: omit or `""`. Hosted: required tenant id. */
   tenantId?: string;
@@ -160,7 +229,8 @@ export type KyokaOptions = {
 export type SubjectView = {
   subject: SubjectRecord;
   aliases: AliasRecord[];
-  overrides: OverrideRecord[];
+  rules: SubjectRuleRecord[];
+  effective: EffectiveFeatureView[];
 };
 
 export type KyokaApi = {
@@ -173,9 +243,15 @@ export type KyokaApi = {
     get: (slug: string) => Promise<PlanRecord | null>;
     upsert: (input: {
       slug: string;
-      features: Record<string, FeatureRule>;
+      features: Record<string, FeatureInput>;
     }) => Promise<PlanRecord>;
     delete: (slug: string) => Promise<boolean>;
+  };
+  features: {
+    list: () => Promise<FeatureRecord[]>;
+    upsert: (input: FeatureSeedEntry) => Promise<FeatureRecord>;
+    seed: (entries: FeatureSeedEntry[]) => Promise<FeatureRecord[]>;
+    remove: (key: string) => Promise<FeatureRecord>;
   };
   subjects: {
     ensure: (input: EnsureSubjectInput) => Promise<EnsureSubjectResult>;
@@ -185,7 +261,9 @@ export type KyokaApi = {
       feature: string;
       enabled?: boolean;
       limit?: number | null;
-    }) => Promise<OverrideRecord>;
+      expiresAt?: string | Date | null;
+      reason?: string | null;
+    }) => Promise<SubjectRuleRecord>;
     clearOverride: (input: {
       subject: string;
       feature: string;
@@ -217,6 +295,34 @@ export type SubjectBillingUpdate = {
   graceEndsAt?: Date | null;
   trialEndsAt?: Date | null;
 };
+
+export type DirectRuleOp = {
+  feature: string;
+  enabled: boolean;
+  limit: number | null;
+};
+
+/**
+ * Atomic billing-event application (idempotency record + subject
+ * find/create + billing fields + direct rules in one transaction).
+ */
+export type ApplyBillingEventStoreInput = {
+  tenantId: string;
+  source: string;
+  idempotencyKey: string;
+  subjectId?: string;
+  aliases: AliasRef[];
+  newSubjectId: string;
+  newSubjectPlanSlug: string;
+  newSubjectStatus: SubjectStatus;
+  billingUpdate: SubjectBillingUpdate;
+  directUpserts: DirectRuleOp[];
+  directDeletes: string[];
+};
+
+export type ApplyBillingEventStoreResult =
+  | { duplicate: true; subjectId: string | null; created: false }
+  | { duplicate: false; subjectId: string; created: boolean };
 
 export type KyokaDatabase = {
   getSubjectById(tenantId: string, id: string): Promise<SubjectRecord | null>;
@@ -268,26 +374,46 @@ export type KyokaDatabase = {
     features: Record<string, FeatureRule>;
   }): Promise<PlanRecord>;
   deletePlan(tenantId: string, slug: string): Promise<boolean>;
-  getOverride(
+  listFeatures(tenantId: string): Promise<FeatureRecord[]>;
+  upsertFeature(input: {
+    tenantId: string;
+    key: string;
+    group: string | null;
+    kind: FeatureKind;
+    label: string | null;
+    lifecycle: FeatureLifecycle;
+  }): Promise<FeatureRecord>;
+  /** Deletes all subject rules for a feature and strips it from DB plan templates. */
+  removeFeatureConnections(tenantId: string, feature: string): Promise<void>;
+  getSubjectRule(
     tenantId: string,
     subjectId: string,
     feature: string,
-  ): Promise<OverrideRecord | null>;
-  listOverrides(
+    source: RuleSource,
+  ): Promise<SubjectRuleRecord | null>;
+  listSubjectRules(
     tenantId: string,
     subjectId: string,
-  ): Promise<OverrideRecord[]>;
-  setOverride(input: {
+  ): Promise<SubjectRuleRecord[]>;
+  upsertSubjectRule(input: {
     tenantId: string;
     subjectId: string;
     feature: string;
-    value: FeatureRule;
-  }): Promise<OverrideRecord>;
-  clearOverride(
+    source: RuleSource;
+    enabled: boolean;
+    limit: number | null;
+    expiresAt: Date | null;
+    reason: string | null;
+  }): Promise<SubjectRuleRecord>;
+  deleteSubjectRule(
     tenantId: string,
     subjectId: string,
     feature: string,
+    source: RuleSource,
   ): Promise<boolean>;
+  applyBillingEvent(
+    input: ApplyBillingEventStoreInput,
+  ): Promise<ApplyBillingEventStoreResult>;
   listAliases(tenantId: string, subjectId: string): Promise<AliasRecord[]>;
   removeAlias(
     tenantId: string,

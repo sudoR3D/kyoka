@@ -11,6 +11,10 @@ describe("admin API", () => {
       defaultPlan: "free",
     });
 
+    await instance.api.features.seed([
+      { key: "export.csv", kind: "boolean" },
+      { key: "branding.hide", kind: "boolean" },
+    ]);
     await instance.api.plans.upsert({
       slug: "free",
       features: { "export.csv": { enabled: true } },
@@ -84,9 +88,12 @@ describe("admin API", () => {
     const view = await instance.api.subjects.get("user_ada");
     expect(view).not.toBeNull();
     expect(view!.aliases.some((a) => a.kind === "app")).toBe(true);
-    expect(view!.overrides.some((o) => o.feature === "branding.hide")).toBe(
-      true,
-    );
+    expect(
+      view!.rules.some((r) => r.source === "force" && r.feature === "branding.hide"),
+    ).toBe(true);
+    expect(
+      view!.effective.find((e) => e.feature === "branding.hide")?.source,
+    ).toBe("force");
 
     const allowed = await instance.api.check({
       subject: "app_ada",
@@ -112,6 +119,7 @@ describe("admin API", () => {
       defaultPlan: "free",
     });
 
+    await instance.api.features.seed([{ key: "export.csv", kind: "boolean" }]);
     const res = await instance.handler(
       new Request("http://localhost/api/kyoka/v1/admin/plans/free", {
         method: "PUT",

@@ -15,7 +15,7 @@ Holds:
 - Current **plan** slug (e.g. `free`, `pro`)
 - Billing **status** (see [STATE_MACHINE.md](./STATE_MACHINE.md))
 - Period / grace timestamps as needed
-- Feature **overrides** (optional)
+- Per-feature **direct rules** (billing pipe) and **force rules** (admin pipe) — see below
 
 Not a Kyoka login user. Not necessarily a Clerk user — aliases bridge external systems.
 
@@ -47,30 +47,44 @@ Feature entry shapes:
 
 String key the app checks: `export.csv`, `branding.hide`, `seat.add`, …
 
-### Override
+The seeded catalog (`kyoka_feature`, identity `(tenant_id, key)`) holds optional metadata per key: `group`, `kind` (`boolean`|`limit`), `label`, `lifecycle` (`active`|`deprecated`|`removed`). Writes referencing unknown/deprecated/removed keys are rejected; `check` never requires the catalog. In `config` mode the catalog derives from plan keys.
 
-Per-subject, per-feature rule that wins over the plan.
+Every rule value (plan, direct, force) normalizes at write time to `{enabled: boolean, limit: number|null}`. Wire shorthand: `true` → allow unlimited, `number` → allow capped, `false` → explicit deny. **Absent key ≠ false**: absent means that layer has no rule for the feature.
+
+### Direct rule (billing pipe)
+
+Per-subject, per-feature rule sent by the tenant's billing system via billing-event `features` (partial: only mentioned keys change). `unsetFeatures` deletes the direct rule, falling back to the plan. Wins over plan; loses to force.
+
+### Force rule (admin pipe, formerly "override")
+
+Per-subject, per-feature rule written only via the admin API/console. Wins over direct and plan. Optional `expiresAt` (lazy, compared at check time) and `reason`.
 
 Does **not** change plan slug or billing status. VIP free user can get `export.png` limit 10 while remaining on `free`.
 
 ### Entitlement (effective)
 
-Computed at `check` time — not necessarily a stored row per feature:
+Computed at `check` time — not a stored row per feature:
 
 ```text
-1. Subject override for feature? → use it
-2. Else plan feature (from planStore) → use it
-3. Else deny
+1. Active force rule for feature? → use it
+2. Else direct rule for feature? → use it
+3. Else feature from the *effective* plan → use it
+   (entitled status → subject's plan_slug, otherwise defaultPlan)
+4. Else deny
 ```
+
+Highest present rule wins entirely (no merging). Plan templates are shared and computed at check time — editing a plan applies to all its subjects immediately.
 
 ### Billing event (normalized)
 
-Ingress shape after plugins/generic events:
+Ingress shape after plugins/generic events (all billing fields optional-partial; only mentioned fields change):
 
-- Aliases to link/create
+- Aliases to link/create (or `subjectId` target)
 - Plan slug
 - Status / period end / grace
-- Idempotency key
+- `features` — partial direct rules (allow/deny per key)
+- `unsetFeatures` — delete direct rules for listed keys
+- Idempotency key (applied atomically with the state change)
 
 ## planStore
 

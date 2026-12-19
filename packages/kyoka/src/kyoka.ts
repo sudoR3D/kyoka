@@ -30,6 +30,12 @@ export function kyoka(options: KyokaOptions): KyokaInstance {
         upsert: (input) => admin.upsertPlan(options, input),
         delete: (slug) => admin.deletePlan(options, slug),
       },
+      features: {
+        list: () => admin.listFeatures(options),
+        upsert: (input) => admin.upsertFeature(options, input),
+        seed: (entries) => admin.seedFeatures(options, entries),
+        remove: (key) => admin.removeFeature(options, key),
+      },
       subjects: {
         ensure: (input) => ensureSubject(options, input),
         get: (subjectOrAlias) => admin.getSubject(options, subjectOrAlias),

@@ -224,7 +224,8 @@ describe("client.admin.subjects", () => {
     expect(view.subject.planSlug).toBe("free");
     expect(view.subject.status).toBe("free");
     expect(view.aliases.length).toBeGreaterThanOrEqual(1);
-    expect(view.overrides).toBeDefined();
+    expect(view.rules).toBeDefined();
+    expect(view.effective).toBeDefined();
   });
 
   test("get() on unknown subject → 404", async () => {
@@ -249,7 +250,9 @@ describe("client.admin.subjects", () => {
       enabled: true,
     });
     expect(override.feature).toBe("branding.hide");
-    expect(override.value).toEqual({ enabled: true, limit: null });
+    expect(override.source).toBe("force");
+    expect(override.enabled).toBe(true);
+    expect(override.limit).toBeNull();
 
     // Verify override works via check
     const check = await client.check({
@@ -257,7 +260,7 @@ describe("client.admin.subjects", () => {
       feature: "branding.hide",
     });
     expect(check.allowed).toBe(true);
-    expect(check.reason).toBe("override");
+    expect(check.reason).toBe("force");
 
     // Clear override
     const cleared = await client.admin.subjects.clearOverride({

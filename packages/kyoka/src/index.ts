@@ -26,10 +26,18 @@ export type {
   TokenContext,
 } from "./token.js";
 
+export {
+  normalizeFeatureInput,
+  resolveStoredRule,
+} from "./rules.js";
 export type {
   AliasRecord,
   AliasRef,
   ApplyBillingEventResult,
+  ApplyBillingEventStoreInput,
+  ApplyBillingEventStoreResult,
+  DirectRuleOp,
+  EffectiveFeatureView,
   EnsureSubjectInput,
   EnsureSubjectRecordInput,
   EnsureSubjectRecordResult,
@@ -37,7 +45,12 @@ export type {
   BillingEventInput,
   CheckInput,
   CheckResult,
+  FeatureInput,
+  FeatureKind,
+  FeatureLifecycle,
+  FeatureRecord,
   FeatureRule,
+  FeatureSeedEntry,
   KyokaApi,
   KyokaDatabase,
   KyokaInstance,
@@ -48,8 +61,10 @@ export type {
   PlanRecord,
   PlansMap,
   PlanStore,
+  RuleSource,
   SubjectBillingUpdate,
   SubjectRecord,
+  SubjectRuleRecord,
   SubjectStatus,
   SubjectView,
 } from "./types.js";

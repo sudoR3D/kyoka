@@ -87,11 +87,13 @@ Request (conceptual):
   "plan": "pro",
   "status": "active",
   "periodEndsAt": "2026-12-14T00:00:00.000Z",
-  "graceEndsAt": null
+  "graceEndsAt": null,
+  "features": { "image.download": 20 },
+  "unsetFeatures": ["old.addon"]
 }
 ```
 
-Creates/links subject + aliases; applies billing state. Idempotent on `idempotencyKey`.
+Creates/links subject + aliases; applies billing state. Idempotent on `idempotencyKey`, applied atomically with the state change. All billing fields are optional-partial: only mentioned fields change (absent date = keep, `null` date = clear). `features` upserts direct rules for mentioned keys only (`false` = explicit deny); `unsetFeatures` deletes direct rules for listed keys (falls back to plan). Referencing an unknown/deprecated/removed feature key, or an unknown `plan`, → `400 invalid_input`.
 
 - `subjectId` targets an existing subject; unknown id → `404 subject_not_found`. Never creates.
 - `aliases` are optional only when `subjectId` is present. With `subjectId`, matching aliases are linked atomically before state is applied.
@@ -115,13 +117,21 @@ JWKS document listing public keys with `kid`.
 - `plans.list` / `plans.get(slug)` / `plans.upsert({ slug, features })` / `plans.delete(slug)`
 - If `planStore: "config"` → reject with clear error
 
+### Features (catalog)
+
+- `features.list()` → all catalog records (database rows, or derived from `plans` in config mode)
+- `features.upsert({ key, group?, kind?, label?, lifecycle? })` — explicit-partial by `(tenant_id, key)`; key identity never changes
+- `features.seed(entries)` — explicit-partial sync: mentioned entries upsert (only sent fields modify), absent entries untouched; entries with `delete: true` or `lifecycle: "removed"` tombstone the feature, delete its subject-rule connections, and strip it from DB plan templates
+- `features.remove(key)` — seed-delete one key
+- Mutations require `planStore: "database"` (config catalog is derived/read-only). HTTP: `GET|PUT /v1/admin/features[/:key]`, `POST /v1/admin/features/seed`, `DELETE /v1/admin/features/:key`
+
 ### Subjects / aliases / overrides
 
 - `subjects.ensure({ aliases })`
-- `subjects.get(subjectOrAlias)` → `null` when missing; no implicit creation
+- `subjects.get(subjectOrAlias)` → `{ subject, aliases, rules, effective }` or `null` when missing; no implicit creation. `rules` are the stored direct/force rows; `effective` is the computed per-feature result (`force → direct → effective plan → none`)
 - `aliases.add({ subject, kind, value })` / `aliases.remove(…)`; `add` does not create subjects
-- `subjects.setOverride({ subject, feature, enabled?, limit? })`
-- `subjects.clearOverride({ subject, feature })`
+- `subjects.setOverride({ subject, feature, enabled?, limit?, expiresAt?, reason? })` — writes a **force** rule only; unknown/inactive feature → `400`
+- `subjects.clearOverride({ subject, feature })` — deletes the force rule only
 
 ## JWT claims
 
@@ -147,6 +157,8 @@ Algorithm: **ES256**. Default TTL: **1h**.
 | Plan store has no plans | `503 plans_not_configured` |
 | Alias belongs to another subject | `409 alias_conflict` |
 | Malformed aliases / event / lazy flag | `400 invalid_input` / route-specific 400 |
+| Write references unknown/deprecated/removed feature, or unknown plan | `400 invalid_input` |
+| Unknown feature on `check` | `allowed: false`, reason `unknown_feature` |
 | Invalid provider signature | 401/400 |
 | Duplicate event | 200 no-op, `created: false` |
 | Unknown feature on entitled plan | `allowed: false`, reason `unknown_feature` or treat as deny |

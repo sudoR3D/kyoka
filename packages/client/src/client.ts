@@ -7,14 +7,16 @@ import type {
   CheckResult,
   EnsureSubjectInput,
   EnsureSubjectResult,
+  FeatureRecord,
+  FeatureSeedEntry,
   KyokaTokenClaims,
-  OverrideRecord,
   PlanRecord,
   PushEventInput,
   PushEventResult,
   RemoveAliasInput,
   ResolvedConfig,
   SetOverrideInput,
+  SubjectRuleRecord,
   SubjectView,
   UpsertPlanInput,
 } from "./types.js";
@@ -132,6 +134,27 @@ export class KyokaClient {
         this.request("DELETE", `/admin/plans/${encodeURIComponent(slug)}`),
     },
 
+    features: {
+      list: (): Promise<FeatureRecord[]> =>
+        this.request("GET", "/admin/features"),
+
+      upsert: (input: FeatureSeedEntry): Promise<FeatureRecord> =>
+        this.request(
+          "PUT",
+          `/admin/features/${encodeURIComponent(input.key)}`,
+          input,
+        ),
+
+      seed: (entries: FeatureSeedEntry[]): Promise<FeatureRecord[]> =>
+        this.request("POST", "/admin/features/seed", entries),
+
+      remove: (key: string): Promise<FeatureRecord> =>
+        this.request(
+          "DELETE",
+          `/admin/features/${encodeURIComponent(key)}`,
+        ),
+    },
+
     subjects: {
       get: (subjectOrAlias: string): Promise<SubjectView> =>
         this.request(
@@ -139,13 +162,17 @@ export class KyokaClient {
           `/admin/subjects/${encodeURIComponent(subjectOrAlias)}`,
         ),
 
-      setOverride: (input: SetOverrideInput): Promise<OverrideRecord> =>
+      setOverride: (input: SetOverrideInput): Promise<SubjectRuleRecord> =>
         this.request(
           "PUT",
           `/admin/subjects/${encodeURIComponent(input.subject)}/overrides/${encodeURIComponent(input.feature)}`,
           {
             ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(input.expiresAt !== undefined
+              ? { expiresAt: input.expiresAt }
+              : {}),
+            ...(input.reason !== undefined ? { reason: input.reason } : {}),
           },
         ),
 

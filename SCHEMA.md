@@ -42,7 +42,7 @@ Indexes: `(tenant_id, id)`, `(tenant_id, plan_slug)` as needed.
 | `id` | text PK | |
 | `tenant_id` | text nullable | |
 | `slug` | text | `free`, `pro` |
-| `features` | jsonb | Map feature → `{ enabled?, limit? }` |
+| `features` | jsonb | Map feature → normalized `{ enabled: boolean, limit: number\|null }` (wire shorthand `true`/`false`/`number` normalized on write) |
 | `created_at` | timestamptz | |
 | `updated_at` | timestamptz | |
 
@@ -50,17 +50,34 @@ Indexes: `(tenant_id, id)`, `(tenant_id, plan_slug)` as needed.
 
 Empty table + `planStore: database` → runtime error (no auto-seed).
 
-### `kyoka_override` (MVP: jsonb `value`)
+### `kyoka_feature`
 
 | Column | Type | Notes |
 |---|---|---|
-| `id` | text PK | |
-| `tenant_id` | text nullable | |
-| `subject_id` | text FK | |
-| `feature` | text | |
-| `value` | jsonb | e.g. `{ "enabled": true, "limit": 10 }` or `{ "limit": null }` for unlimited |
+| `tenant_id` | text | Part of PK |
+| `key` | text | Part of PK — feature identity, never modified |
+| `group_name` | text nullable | Organization only (no judging effect) |
+| `kind` | text | `boolean` \| `limit` |
+| `label` | text nullable | |
+| `lifecycle` | text | `active` \| `deprecated` \| `removed` |
 
-**Unique:** `(tenant_id, subject_id, feature)`. Do not use separate `enabled`/`limit` columns in MVP.
+**PK:** `(tenant_id, key)`. Seeded via `features.seed` explicit-partial sync (see DECISIONS core-reset note).
+
+### `kyoka_subject_rule`
+
+| Column | Type | Notes |
+|---|---|---|
+| `tenant_id` | text | |
+| `subject_id` | text FK → subject ON DELETE CASCADE | |
+| `feature` | text | FK → `kyoka_feature (tenant_id, key)` |
+| `source` | text | `direct` (billing pipe) \| `force` (admin pipe only) |
+| `enabled` | boolean | `false` = explicit deny row |
+| `limit` | integer nullable | `NULL` = unlimited |
+| `expires_at` | timestamptz nullable | Force only; lazy expiry at check time |
+| `reason` | text nullable | Force only |
+| `created_at` / `updated_at` | timestamptz | |
+
+**PK:** `(tenant_id, subject_id, feature, source)`. Replaces the former `kyoka_override` jsonb table (migration `002_subject_rules` backfills overrides as `source='force'`).
 
 ### `kyoka_processed_event`
 

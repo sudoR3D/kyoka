@@ -131,3 +131,18 @@ Source: kickoff workshop (2026-11). Change only with an explicit new decision no
 | Primitive | Normalized grant/revoke/status event |
 | Adapters | Named webhooks map onto that event |
 | Idempotency | Provider `event.id` / client idempotency key |
+
+## Core reset (2026-12) — supersedes O2 status gating + override jsonb column
+
+| Topic | Decision |
+|---|---|
+| Rule shape | All stored rules normalized at write boundaries to explicit `{enabled: boolean, limit: number\|null}`. Wire accepts `true`/`false`/`number`/`{enabled?,limit?}`; `{}` is invalid. Absent key ≠ explicit `false` |
+| Judgment | Computed, never materialized: `force → direct → effective plan → deny`. Highest present rule wins entirely (wholesale) |
+| Status (S1) | Status only *selects* the effective plan: entitled (`trial`/`active`, `canceling`/`grace` before end dates) → subject `plan_slug`; otherwise → `defaultPlan`. No hard status gate; explicit direct/force rules can enable beyond the default plan. Supersedes O2 hard-deny rows above |
+| Unknown plan | Denies only if judgment reaches the plan step (`unknown_plan:<slug>`); explicit rules above still decide |
+| Direct rules | Billing pipe writes per-subject `direct` rules via event `features` (partial; only mentioned keys change) and deletes them via `unsetFeatures` (falls back to plan). Direct `false` is a stored explicit deny |
+| Force rules | Admin pipe only (`source='force'`, formerly overrides): allow/deny/limit + optional `expiresAt`/`reason`. Wins over direct/plan. Billing pipe never touches force rows; admin pipe never touches direct/plan/status |
+| Billing events | All billing fields optional-partial (only mentioned fields change; `null` date clears, absent date keeps). Applied atomically with the idempotency record (single transaction) |
+| Feature catalog | `kyoka_feature` seeded table, identity `(tenant_id, key)` PK (no surrogate id). **Strict writes:** references to unknown/deprecated/removed keys are rejected; `check` on unknown features still denies `unknown_feature`. Config mode derives the catalog from `plans` keys (+ `options.features` metadata) |
+| Seed sync | Explicit-partial like billing events: mentioned entries upsert by key (only sent fields modify; key never changes, duplicates impossible); only explicitly marked deletions (`delete:true`/`lifecycle:'removed'`) remove — tombstone row, rule connections deleted, DB plan templates stripped. Absent entries untouched |
+| Storage | `kyoka_subject_rule` (source-tagged `direct`/`force`, composite PK incl. `source`) replaces `kyoka_override` jsonb. Migration `002_subject_rules` backfills catalog from plan/override keys and normalizes stored rules |
