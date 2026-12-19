@@ -49,6 +49,13 @@ Response:
 
 Deny still returns a signed `token` when possible.
 
+`plan` (and the JWT `plan` claim) is the **effective** plan used for judgment
+(status-selected), not the raw stored slug: a `past_due` subject whose stored
+slug is `pro` is judged against `defaultPlan` and reports `plan: "free"` with
+`reason: "plan:free"`. `reason` always names the deciding layer
+(`force`, `direct`, `plan:<slug>`, `unknown_feature`, `unknown_plan:<slug>`,
+`limit_reached`, `force:disabled`, `direct:disabled`).
+
 In-process: `api.check({ subject, feature, used?, lazyCreate? })`.
 
 ## `POST /v1/subjects`
@@ -100,7 +107,9 @@ Creates/links subject + aliases; applies billing state. Idempotent on `idempoten
 - Without `subjectId`, at least one alias is required and a missing subject is created.
 - Alias owned by another subject → `409 alias_conflict` before billing state changes.
 
-Response includes `applied`, `duplicate`, `subjectId`, and `created` (`true` only when the event created the subject).
+All billing fields are optional and partial (only mentioned fields change). `features` upserts direct rules for mentioned keys only (wire `true` = allow unlimited, `number` = allow capped, `false` = explicit deny); `unsetFeatures` deletes direct rules for listed keys only (falls back to plan). Referencing an unknown/deprecated/removed feature, an unknown plan, or a key in both `features` and `unsetFeatures` → `400 invalid_input`.
+
+Response includes `applied`, `duplicate`, `subjectId`, and `created` (`true` only when the event created the subject). Duplicate replays are no-ops but still report the subject: an explicit `subjectId` is echoed, otherwise it is resolved from the event's aliases (`null` only when no alias resolves).
 
 ## `POST /webhooks/stripe` (plugin)
 
@@ -160,5 +169,6 @@ Algorithm: **ES256**. Default TTL: **1h**.
 | Write references unknown/deprecated/removed feature, or unknown plan | `400 invalid_input` |
 | Unknown feature on `check` | `allowed: false`, reason `unknown_feature` |
 | Invalid provider signature | 401/400 |
-| Duplicate event | 200 no-op, `created: false` |
+| Duplicate event | 200 no-op, `created: false` (subject still reported) |
+| Admin write in `config` planStore | `400 plan_store_config` |
 | Unknown feature on entitled plan | `allowed: false`, reason `unknown_feature` or treat as deny |

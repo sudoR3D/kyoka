@@ -124,6 +124,52 @@ describe("mapStripeEvent", () => {
     expect(mapped!.status).toBe("grace");
     expect(mapped!.graceEndsAt).toBeTruthy();
   });
+
+  test("unknown subscription status fails closed to free", () => {
+    const event = {
+      id: "evt_paused_1",
+      type: "customer.subscription.updated",
+      data: {
+        object: {
+          id: "sub_1",
+          object: "subscription",
+          status: "paused",
+          cancel_at_period_end: false,
+          customer: "cus_ada",
+          metadata: { saasUserId: "user_ada" },
+          items: { data: [{ price: { id: "price_pro" } }] },
+        },
+      },
+    } as unknown as Stripe.Event;
+
+    const mapped = mapStripeEvent(event, {
+      webhookSecret: SECRET,
+      priceIdToPlan: { price_pro: "pro" },
+    });
+    expect(mapped!.status).toBe("free");
+  });
+
+  test("checkout.session.completed is linking-only (no status)", () => {
+    const event = {
+      id: "evt_checkout_1",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          object: "checkout.session",
+          customer: "cus_ada",
+          metadata: { saasUserId: "user_ada" },
+        },
+      },
+    } as unknown as Stripe.Event;
+
+    const mapped = mapStripeEvent(event, { webhookSecret: SECRET });
+    expect(mapped).not.toBeNull();
+    expect(mapped!.status).toBeUndefined();
+    expect(mapped!.aliases).toEqual([
+      { kind: "auth", value: "user_ada" },
+      { kind: "stripe", value: "cus_ada" },
+    ]);
+  });
 });
 
 describe("@kyoka-js/stripe webhook", () => {

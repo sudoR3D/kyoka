@@ -137,10 +137,21 @@ export async function applyBillingEvent(
     validateEventInput(input);
 
   if (await db.hasProcessedEvent(tenantId, source, input.idempotencyKey)) {
+    // Replays still report which subject the event concerns: echo an explicit
+    // subjectId, otherwise resolve it from the event's aliases.
+    let subjectId = input.subjectId ?? null;
+    if (!subjectId) {
+      const resolved = new Set<string>();
+      for (const alias of aliases) {
+        const match = await db.findAlias(tenantId, alias.value, alias.kind);
+        if (match) resolved.add(match.subjectId);
+      }
+      if (resolved.size === 1) subjectId = [...resolved][0]!;
+    }
     return {
       applied: false,
       duplicate: true,
-      subjectId: input.subjectId ?? null,
+      subjectId,
       created: false,
     };
   }

@@ -207,7 +207,7 @@ describe("client.admin.plans", () => {
     } catch (err) {
       expect(err).toBeInstanceOf(KyokaApiError);
       expect((err as KyokaApiError).status).toBe(400);
-      expect((err as KyokaApiError).code).toBe("admin_failed");
+      expect((err as KyokaApiError).code).toBe("plan_store_config");
     }
   });
 });

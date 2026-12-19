@@ -6,6 +6,7 @@ import {
   InvalidInputError,
   PlansNotConfiguredError,
   SubjectNotFoundError,
+  UnsupportedOperationError,
 } from "./errors.js";
 import { buildJwks, loadTokenContext } from "./token.js";
 import type {
@@ -319,9 +320,10 @@ export function createHandler(options: KyokaOptions, instance: KyokaInstance) {
         if (err instanceof InvalidInputError) {
           return json({ error: err.code, message: errorMessage(err) }, 400);
         }
-        const message = errorMessage(err);
-        const status = message.includes('planStore "database"') ? 400 : 400;
-        return json({ error: "admin_failed", message }, status);
+        if (err instanceof UnsupportedOperationError) {
+          return json({ error: err.code, message: errorMessage(err) }, 400);
+        }
+        return json({ error: "admin_failed", message: errorMessage(err) }, 400);
       }
     }
 

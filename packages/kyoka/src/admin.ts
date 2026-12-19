@@ -2,6 +2,7 @@ import {
   InvalidInputError,
   PlansNotConfiguredError,
   SubjectNotFoundError,
+  UnsupportedOperationError,
 } from "./errors.js";
 import { normalizeTenantId } from "./ids.js";
 import {
@@ -24,7 +25,7 @@ import type {
 
 function requireDatabasePlanStore(options: KyokaOptions): void {
   if (options.planStore !== "database") {
-    throw new Error(
+    throw new UnsupportedOperationError(
       'Kyoka: plan mutations require planStore "database" (config mode rejects admin plan writes)',
     );
   }

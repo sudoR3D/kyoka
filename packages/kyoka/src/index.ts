@@ -5,6 +5,7 @@ export {
   KyokaError,
   PlansNotConfiguredError,
   SubjectNotFoundError,
+  UnsupportedOperationError,
 } from "./errors.js";
 export { pgAdapter } from "./adapter/pg.js";
 export { runPgMigrations } from "./adapter/migrate.js";

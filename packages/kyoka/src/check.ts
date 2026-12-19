@@ -191,11 +191,15 @@ export async function runCheck(
   const direct =
     rules.find((r) => r.feature === input.feature && r.source === "direct") ?? null;
 
+  // `plan` reports the plan that governs judgment (status-selected), not the
+  // raw stored slug: a past_due pro subject is evaluated against defaultPlan.
+  const effectiveSlug = effectivePlanSlugFor(subject, options.defaultPlan, now);
+
   const base: Omit<CheckResult, "allowed" | "limit" | "reason"> = {
     feature: input.feature,
     subject: input.subject,
     subjectId: subject.id,
-    plan: subject.planSlug,
+    plan: effectiveSlug,
     status: subject.status,
     used: input.used,
   };
@@ -219,7 +223,6 @@ export async function runCheck(
     );
   }
 
-  const effectiveSlug = effectivePlanSlugFor(subject, options.defaultPlan, now);
   const planFeatures = await loadPlanFeatures(options, tenantId, effectiveSlug);
   if (!planFeatures) {
     return finish({

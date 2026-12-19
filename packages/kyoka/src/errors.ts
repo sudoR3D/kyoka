@@ -33,3 +33,11 @@ export class PlansNotConfiguredError extends KyokaError {
     super("plans_not_configured", message, 503);
   }
 }
+
+export class UnsupportedOperationError extends KyokaError {
+  constructor(
+    message = "Kyoka: operation requires planStore \"database\" (config mode is read-only for admin writes)",
+  ) {
+    super("plan_store_config", message, 400);
+  }
+}

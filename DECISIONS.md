@@ -146,3 +146,7 @@ Source: kickoff workshop (2026-11). Change only with an explicit new decision no
 | Feature catalog | `kyoka_feature` seeded table, identity `(tenant_id, key)` PK (no surrogate id). **Strict writes:** references to unknown/deprecated/removed keys are rejected; `check` on unknown features still denies `unknown_feature`. Config mode derives the catalog from `plans` keys (+ `options.features` metadata) |
 | Seed sync | Explicit-partial like billing events: mentioned entries upsert by key (only sent fields modify; key never changes, duplicates impossible); only explicitly marked deletions (`delete:true`/`lifecycle:'removed'`) remove — tombstone row, rule connections deleted, DB plan templates stripped. Absent entries untouched |
 | Storage | `kyoka_subject_rule` (source-tagged `direct`/`force`, composite PK incl. `source`) replaces `kyoka_override` jsonb. Migration `002_subject_rules` backfills catalog from plan/override keys and normalizes stored rules |
+| `check` `plan` field (0.3.1) | Reports the **effective** plan used for judgment (status-selected), not the raw stored slug. Also the JWT `plan` claim |
+| Config-mode admin errors (0.3.1) | Typed `400 plan_store_config` instead of generic `admin_failed` |
+| Stripe mapping (0.3.1) | `checkout.session.completed` is linking-only (no `status`); unknown subscription statuses map to `free` (fail closed) |
+| Duplicate event response (0.3.1) | Replays still report the subject: explicit `subjectId` echoed, else resolved from aliases |

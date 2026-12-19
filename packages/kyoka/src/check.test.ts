@@ -555,6 +555,8 @@ describe("events + status machine (S1 plan-selection)", () => {
     });
     expect(denied.allowed).toBe(false);
     expect(denied.reason).toBe("unknown_feature");
+    // `plan` reports the effective plan that judged, not the stored slug
+    expect(denied.plan).toBe("free");
 
     await instance.api.subjects.setOverride({
       subject: "user_pd",

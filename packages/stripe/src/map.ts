@@ -116,7 +116,9 @@ function mapSubscriptionStatus(
     case "incomplete_expired":
       return { status: "free", periodEndsAt: null };
     default:
-      return { status: "active" };
+      // Unknown/future Stripe states (e.g. incomplete, paused) fail closed:
+      // never grant paid access on a status we do not understand.
+      return { status: "free", periodEndsAt: null };
   }
 }
 
@@ -203,13 +205,14 @@ export function mapStripeEvent(
       });
       const subjectId = subjectIdFromMetadata(opts, session.metadata);
       if (!aliases.length && !subjectId) return null;
-      // Linking-only: keep free/default unless subscription mode implies paid later via subscription events
+      // Linking-only: no status sent, so an out-of-order checkout event can
+      // never downgrade a subject already activated by subscription events.
+      // New subjects default to free/defaultPlan in applyBillingEvent.
       return {
         idempotencyKey: event.id,
         source: "stripe",
         aliases,
         subjectId,
-        status: "free",
       };
     }
 

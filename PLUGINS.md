@@ -42,8 +42,8 @@ export const entitlements = kyoka({
 |---|---|
 | Route | `POST /webhooks/stripe` |
 | Verify | Stripe signature + secret; reject bad |
-| Allowlist | Subscription lifecycle + payment failed (+ checkout completed if needed) |
-| Map | → aliases, plan slug, status, period/grace, idempotency = `event.id` |
+| Allowlist | Subscription lifecycle + payment failed (+ checkout completed, linking-only) |
+| Map | → aliases, plan slug, status, period/grace, idempotency = `event.id`; unknown subscription statuses fail closed to `free` |
 | Metadata | Read saas user id from Checkout/subscription metadata; upsert `stripe:cus_…` |
 | Idempotency | Via core processed-event table |
 
@@ -61,7 +61,9 @@ type BillingEvent = {
   source: "stripe" | "polar" | "generic";
   aliases: { kind: string; value: string }[];
   plan?: string;
-  status: string; // state machine status
+  status?: string; // state machine status (optional: linking-only events omit it)
+  features?: Record<string, boolean | number | { enabled?: boolean; limit?: number | null }>;
+  unsetFeatures?: string[];
   periodEndsAt?: string | null;
   graceEndsAt?: string | null;
   trialEndsAt?: string | null;

@@ -194,5 +194,7 @@ describe("applyBillingEvent subject targeting", () => {
     expect(again.duplicate).toBe(true);
     expect(again.applied).toBe(false);
     expect(again.created).toBe(false);
+    // Alias-targeted replay resolves the subject instead of returning null
+    expect(again.subjectId).toBe(first.subjectId);
   });
 });

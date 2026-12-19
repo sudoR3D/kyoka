@@ -40,7 +40,7 @@ describe("admin API", () => {
     expect(check.allowed).toBe(true);
   });
 
-  test("config mode rejects plan mutations", async () => {
+  test("config mode rejects plan mutations with a typed error", async () => {
     const instance = kyoka({
       database: memoryAdapter(),
       planStore: "config",
@@ -54,6 +54,17 @@ describe("admin API", () => {
         features: { x: { enabled: true } },
       }),
     ).rejects.toThrow(/planStore "database"/);
+
+    const res = await instance.handler(
+      new Request("http://localhost/api/kyoka/v1/admin/plans/pro", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ features: {} }),
+      }),
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("plan_store_config");
   });
 
   test("subjects.get, aliases, overrides via api", async () => {
